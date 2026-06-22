@@ -373,7 +373,7 @@ pub(super) fn create_config_runtime(
             &draft.global.geox_asn,
         ),
         global_ua: text_input(window, cx, "clash.meta", &draft.global.global_ua),
-        tun_stack: text_input(window, cx, "gvisor", &draft.tun.stack),
+        tun_stack: text_input(window, cx, "system", &draft.tun.stack),
         tun_device: text_input(window, cx, "utun0", &draft.tun.device),
         tun_dns_hijack: multiline_text_input(window, cx, "any:53", &draft.tun.dns_hijack),
         tun_mtu: text_input(window, cx, "1500", &draft.tun.mtu),

@@ -1,7 +1,12 @@
-use air_error::{AppResult, PlatformError};
+use air_error::AppResult;
 
+#[cfg(windows)]
 use super::args::{service_start_args, wide_null};
-use super::types::{CORE_SERVICE_NAME, CoreServiceSnapshot};
+#[cfg(windows)]
+use super::types::CORE_SERVICE_NAME;
+use super::types::CoreServiceSnapshot;
+#[cfg(windows)]
+use air_error::PlatformError;
 pub fn query_core_service() -> AppResult<CoreServiceSnapshot> {
     query_core_service_impl()
 }
@@ -12,6 +17,7 @@ pub fn start_core_service() -> AppResult<()> {
 pub fn stop_core_service() -> AppResult<()> {
     stop_core_service_impl()
 }
+#[cfg(windows)]
 fn open_service_for_start_error(error: std::io::Error) -> air_error::AppError {
     PlatformError::OperationFailed(format!(
         "无法打开内核服务用于启动，请确认服务已安装且当前用户有启动权限: {error}"
@@ -63,9 +69,14 @@ fn query_core_service_impl() -> AppResult<CoreServiceSnapshot> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn query_core_service_impl() -> AppResult<CoreServiceSnapshot> {
     Ok(CoreServiceSnapshot::default())
+}
+
+#[cfg(target_os = "linux")]
+fn query_core_service_impl() -> AppResult<CoreServiceSnapshot> {
+    super::linux::query_systemd_service()
 }
 
 #[cfg(windows)]
@@ -125,7 +136,12 @@ fn start_core_service_impl(owner_pid: u32) -> AppResult<()> {
     status.map(|_: SERVICE_STATUS_PROCESS| ())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn start_core_service_impl(_owner_pid: u32) -> AppResult<()> {
+    super::linux::start_systemd_service()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn start_core_service_impl(_owner_pid: u32) -> AppResult<()> {
     super::non_windows::unsupported_windows_service()
 }
@@ -236,7 +252,12 @@ fn stop_core_service_impl() -> AppResult<()> {
     result.map(|_| ())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn stop_core_service_impl() -> AppResult<()> {
+    super::linux::stop_systemd_service()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn stop_core_service_impl() -> AppResult<()> {
     super::non_windows::unsupported_windows_service()
 }

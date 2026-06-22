@@ -87,7 +87,13 @@ fn current_process_is_elevated_impl() -> AppResult<bool> {
     Ok(elevation.TokenIsElevated != 0)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn current_process_is_elevated_impl() -> AppResult<bool> {
+    // Linux 下通过 effective UID 判断是否为 root（0）。
+    Ok(unsafe { libc::geteuid() } == 0)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn current_process_is_elevated_impl() -> AppResult<bool> {
     Ok(true)
 }
@@ -124,9 +130,38 @@ fn relaunch_as_admin(exe: &Path, current_dir: Option<&Path>, args: &[String]) ->
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn relaunch_as_admin(exe: &Path, current_dir: Option<&Path>, args: &[String]) -> AppResult<()> {
+    use std::process::Command;
+
+    // pkexec 是 polkit 提供的标准提权工具，会弹出图形化密码输入框，与 Windows UAC 体验类似。
+    let mut command = Command::new("pkexec");
+    command.arg(exe);
+    for arg in args {
+        command.arg(arg);
+    }
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
+
+    // pkexec 启动的进程继承环境变量；但 DISPLAY/WAYLAND_DISPLAY 等 GUI 变量需要保留，
+    // 否则提权后的实例无法连接到显示服务器。pkexec 默认会保留部分环境变量。
+    let status = command.status().map_err(|error| {
+        PlatformError::OperationFailed(format!("pkexec 启动失败，请确认已安装 polkit: {error}"))
+    })?;
+
+    if !status.success() {
+        return Err(PlatformError::OperationFailed(format!(
+            "管理员权限申请被取消或启动失败，pkexec 退出状态: {status}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn relaunch_as_admin(_exe: &Path, _current_dir: Option<&Path>, _args: &[String]) -> AppResult<()> {
-    Err(PlatformError::Unsupported("当前平台不支持 Windows UAC 提权启动".into()).into())
+    Err(PlatformError::Unsupported("当前平台不支持提权启动".into()).into())
 }
 
 #[cfg(windows)]

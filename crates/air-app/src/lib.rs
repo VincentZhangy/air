@@ -49,6 +49,11 @@ pub fn prepare_gui_launch() -> AppResult<
     )>,
 > {
     tracing::info!("air application starting");
+    #[cfg(target_os = "linux")]
+    {
+        let checks = air_platform::linux_deps::check_all_dependencies();
+        air_platform::linux_deps::log_dependency_status(&checks);
+    }
     // GUI 保持普通权限启动；需要 TUN 的场景只在核心进程启动时单独触发 UAC，
     // 避免应用自身重启导致窗口、托盘和页面状态被打断。
     let single_instance = match air_platform::single_instance::acquire_or_notify_existing()? {

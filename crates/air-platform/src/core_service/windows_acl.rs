@@ -1,6 +1,9 @@
+#[cfg(windows)]
 use air_error::{AppResult, PlatformError};
 
+#[cfg(windows)]
 use super::args::wide_null;
+#[cfg(windows)]
 use super::types::{
     CORE_SERVICE_NAME, SERVICE_ADMIN_RIGHTS_SDDL, SERVICE_INTERACTIVE_USER_RIGHTS_SDDL,
     STANDARD_WRITE_DAC, STANDARD_WRITE_OWNER,
@@ -219,6 +222,7 @@ fn set_core_service_owner_to_administrators(
     Ok(())
 }
 
+#[cfg(windows)]
 pub(super) fn core_service_security_sddl(owner: Option<&str>) -> String {
     let owner = owner.map(|sid| format!("O:{sid}")).unwrap_or_default();
     format!(

@@ -5,6 +5,8 @@ extern crate self as air_platform;
 pub mod autostart;
 pub mod core_service;
 pub mod elevated_process;
+#[cfg(target_os = "linux")]
+pub mod linux_deps;
 pub mod privilege;
 pub mod process;
 pub mod process_icon;

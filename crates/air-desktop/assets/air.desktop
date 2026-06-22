@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Air
+GenericName=Proxy Manager
+Comment=mihomo 可视化管理器
+Comment[zh_CN]=mihomo 可视化管理器
+Exec=air
+Icon=air
+Categories=Network;Utility;
+Keywords=proxy;vpn;mihomo;clash;network;
+Terminal=false
+StartupNotify=true
+StartupWMClass=Air

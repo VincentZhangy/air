@@ -2,6 +2,8 @@
 mod control;
 mod elevated;
 mod install;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(not(windows))]
 mod non_windows;
 mod types;
@@ -34,7 +36,9 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    use super::types::{CORE_SERVICE_ARG, SERVICE_OWNER_PID_ARG};
+    use super::types::CORE_SERVICE_ARG;
+    #[cfg(windows)]
+    use super::types::SERVICE_OWNER_PID_ARG;
 
     #[test]
     fn service_binary_args_include_fixed_app_paths() {
@@ -53,6 +57,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn service_start_args_include_owner_pid() {
         let args = args::service_start_args(42);
 
@@ -64,6 +69,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn service_owner_pid_ignores_missing_or_invalid_values() {
         assert_eq!(args::service_owner_pid_from_args(&[]), None);
         assert_eq!(
@@ -77,6 +83,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn service_security_sddl_keeps_admin_delete_and_write_dac() {
         let sddl = windows_acl::core_service_security_sddl(None);
 

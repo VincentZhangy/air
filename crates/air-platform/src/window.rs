@@ -51,17 +51,39 @@ pub fn is_window_visible(window: &Window) -> AppResult<bool> {
     Ok(visible && !minimized)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn hide_window(window: &Window) -> AppResult<()> {
+    // Wayland 协议下客户端无法直接隐藏窗口；使用最小化作为降级，compositor 负责实际隐藏。
+    // X11 下最小化也能达到类似效果。
+    window.minimize_window();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn show_window(window: &Window) -> AppResult<()> {
+    // 恢复最小化窗口并尝试前置；Wayland compositor 可能拒绝前置请求。
+    window.activate_window();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_window_visible(_window: &Window) -> AppResult<bool> {
+    // GPUI 在 Linux 下没有 is_minimized() 方法；Wayland 协议也不支持客户端查询最小化状态。
+    // 统一返回 true，让托盘切换逻辑始终尝试显示窗口；如果窗口已最小化，activate_window 会恢复它。
+    Ok(true)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn hide_window(_window: &Window) -> AppResult<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn show_window(_window: &Window) -> AppResult<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn is_window_visible(_window: &Window) -> AppResult<bool> {
     Ok(true)
 }

@@ -39,7 +39,7 @@ dns:
 tun:
   enable: true
   device: air
-  stack: mixed
+  stack: system
   dns-hijack:
     - any:53
   mtu: 1500
@@ -73,7 +73,7 @@ sniffer:
     - 2001:b28:f23f::/48
     - 2a0a:f280:203::/48
 geo-update-interval: 24
-find-process-mode: always
+find-process-mode: strict
 proxies: []
 proxy-groups: []
 rules: []

@@ -1,12 +1,21 @@
-use air_error::{AppResult, PlatformError};
+use air_error::AppResult;
 
+#[cfg(windows)]
+use air_error::PlatformError;
+
+#[cfg(windows)]
 use super::args::{service_binary_args, wide_null};
-use super::control::{query_core_service, stop_core_service};
+use super::control::query_core_service;
+#[cfg(windows)]
+use super::control::stop_core_service;
 use super::elevated::run_elevated_service_action;
+#[cfg(windows)]
 use super::types::{
     CORE_SERVICE_DISPLAY_NAME, CORE_SERVICE_NAME, CoreServiceAction, CoreServicePaths,
     CoreServiceSnapshot,
 };
+#[cfg(not(windows))]
+use super::types::{CoreServiceAction, CoreServicePaths, CoreServiceSnapshot};
 
 pub fn install_core_service(paths: &CoreServicePaths) -> AppResult<CoreServiceSnapshot> {
     if air_platform::privilege::current_process_is_elevated()? {
@@ -106,7 +115,12 @@ fn install_core_service_impl(paths: &CoreServicePaths) -> AppResult<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn install_core_service_impl(paths: &CoreServicePaths) -> AppResult<()> {
+    super::linux::install_systemd_service(paths)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn install_core_service_impl(_paths: &CoreServicePaths) -> AppResult<()> {
     super::non_windows::unsupported_windows_service()
 }
@@ -158,7 +172,12 @@ fn uninstall_core_service_impl() -> AppResult<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn uninstall_core_service_impl() -> AppResult<()> {
+    super::linux::uninstall_systemd_service()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn uninstall_core_service_impl() -> AppResult<()> {
     super::non_windows::unsupported_windows_service()
 }

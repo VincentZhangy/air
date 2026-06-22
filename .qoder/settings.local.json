@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls -la /home/vlor/projects/rust_projects/air/.qoder/ 2>/dev/null; echo \"---\"; which gh 2>/dev/null || echo \"gh not found\"; echo \"---\"; which jq 2>/dev/null || echo \"jq not found\"; echo \"---\"; which cargo 2>/dev/null || echo \"cargo not found\")",
+      "Bash(mkdir:*)",
+      "Bash(echo '{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/home/vlor/projects/rust_projects/air/crates/air-config/src/lib.rs\"}}' | jq -r '.tool_input.file_path // .tool_response.filePath' | { read -r f; case \"$f\" in *.rs\\) cargo fmt -- \"$f\" ;; esac; } 2>/dev/null; echo \"exit: $?\")",
+      "Bash(git remote:*)",
+      "mcp__context7__resolve-library-id",
+      "mcp__context7__*",
+      "Bash(ls /home/vlor/projects/rust_projects/air/Cargo.toml && head -5 /home/vlor/projects/rust_projects/air/Cargo.toml)",
+      "Bash(chmod:*)",
+      "Bash(cargo check -p air-platform 2>&1 | tail -40)",
+      "Bash(cargo check -p air-platform 2>&1 | tail -30)",
+      "Bash(cargo check -p air-platform 2>&1 | tail -20)",
+      "Bash(cargo check 2>&1 | tail -20)",
+      "Bash(cargo test -p air-platform 2>&1 | tail -30)",
+      "Bash(cargo test -p air-mihomo 2>&1 | tail -40)",
+      "Bash(cargo test -p air-mihomo --lib process:: 2>&1 | tail -20)",
+      "Bash(cargo test -p air-app 2>&1 | tail -10)",
+      "Bash(cargo build --locked --release -p air-desktop --bin air 2>&1 | tail -10)",
+      "Bash(/home/vlor/projects/rust_projects/air/install.sh 2>&1 | tail -15)",
+      "Read(//home/vlor/.local/bin/**)"
+    ]
+  }
+}

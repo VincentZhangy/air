@@ -1,8 +1,11 @@
 use air_error::{AppResult, PlatformError};
 
+#[cfg(windows)]
 use super::args::{wide_null, wide_os_null};
 use super::install::{install_core_service_elevated_body, uninstall_core_service_elevated_body};
-use super::types::{CoreServiceAction, CoreServicePaths, ELEVATED_SERVICE_HELPER_ARG};
+#[cfg(windows)]
+use super::types::ELEVATED_SERVICE_HELPER_ARG;
+use super::types::{CoreServiceAction, CoreServicePaths};
 
 pub fn run_elevated_service_helper_from_env() -> AppResult<()> {
     let action = std::env::args()

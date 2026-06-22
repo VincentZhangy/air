@@ -1,10 +1,17 @@
-use std::path::{Path, PathBuf};
+use air_error::AppResult;
 
-use air_error::{AppResult, PlatformError};
+#[cfg(windows)]
+use air_error::PlatformError;
+#[cfg(windows)]
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
+#[cfg(windows)]
 use super::args::{
     service_args_from_argv, service_owner_pid_from_args, service_paths_from_args, wide_null,
 };
+#[cfg(windows)]
 use super::types::CORE_SERVICE_NAME;
 pub fn run_core_service_from_env() -> AppResult<()> {
     run_core_service_impl()
@@ -66,6 +73,7 @@ impl Drop for JobHandle {
     }
 }
 
+#[cfg(windows)]
 fn assign_process_to_kill_on_close_job(
     child: &std::process::Child,
     label: &'static str,

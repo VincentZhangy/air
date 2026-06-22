@@ -1,4 +1,6 @@
-use air_error::{AppResult, PlatformError};
+use air_error::AppResult;
+#[cfg(not(target_os = "linux"))]
+use air_error::PlatformError;
 
 #[cfg(any(windows, test))]
 use std::path::Path;
@@ -25,7 +27,12 @@ fn set_enabled_impl(enabled: bool) -> AppResult<()> {
     windows::set_current_user_run_value(AUTOSTART_APP_NAME, exe.as_deref())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn set_enabled_impl(enabled: bool) -> AppResult<()> {
+    linux::set_autostart(enabled)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn set_enabled_impl(enabled: bool) -> AppResult<()> {
     if enabled {
         Err(PlatformError::Unsupported("当前平台尚未接入开机自启".into()).into())
@@ -140,6 +147,100 @@ mod windows {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    use air_error::{AppResult, PlatformError};
+
+    const AUTOSTART_DESKTOP_FILENAME: &str = "air.desktop";
+
+    /// 通过 XDG Autostart 规范管理开机自启：在 ~/.config/autostart/ 写入或删除 .desktop 文件。
+    pub(super) fn set_autostart(enabled: bool) -> AppResult<()> {
+        let desktop_path = autostart_desktop_file_path()?;
+        if enabled {
+            write_autostart_desktop_file(&desktop_path)
+        } else {
+            remove_autostart_desktop_file(&desktop_path)
+        }
+    }
+
+    fn autostart_desktop_file_path() -> AppResult<PathBuf> {
+        let base_dirs = directories::BaseDirs::new()
+            .ok_or_else(|| PlatformError::OperationFailed("无法获取用户配置目录".into()))?;
+        Ok(base_dirs
+            .config_dir()
+            .join("autostart")
+            .join(AUTOSTART_DESKTOP_FILENAME))
+    }
+
+    fn write_autostart_desktop_file(path: &Path) -> AppResult<()> {
+        let exe = std::env::current_exe().map_err(|error| {
+            PlatformError::OperationFailed(format!("读取当前程序路径失败: {error}"))
+        })?;
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                PlatformError::OperationFailed(format!("创建 autostart 目录失败: {error}"))
+            })?;
+        }
+
+        let contents = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Air\n\
+             Exec={}\n\
+             Hidden=false\n\
+             NoDisplay=false\n\
+             X-GNOME-Autostart-enabled=true\n\
+             Comment=Air mihomo 管理器\n",
+            exe.display()
+        );
+
+        // 先写入临时文件再 rename，保证原子性，避免写入中断导致损坏的 .desktop 文件。
+        let tmp_path = path.with_extension("desktop.tmp");
+        let mut file = fs::File::create(&tmp_path).map_err(|error| {
+            PlatformError::OperationFailed(format!("创建 autostart 临时文件失败: {error}"))
+        })?;
+        file.write_all(contents.as_bytes()).map_err(|error| {
+            PlatformError::OperationFailed(format!("写入 autostart 临时文件失败: {error}"))
+        })?;
+        drop(file);
+
+        fs::rename(&tmp_path, path).map_err(|error| {
+            PlatformError::OperationFailed(format!("替换 autostart 文件失败: {error}"))
+        })?;
+
+        tracing::info!(path = %path.display(), "autostart desktop file written");
+        Ok(())
+    }
+
+    fn remove_autostart_desktop_file(path: &Path) -> AppResult<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        fs::remove_file(path).map_err(|error| {
+            PlatformError::OperationFailed(format!("删除 autostart 文件失败: {error}"))
+        })?;
+        tracing::info!(path = %path.display(), "autostart desktop file removed");
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn autostart_path_is_under_user_config_dir() {
+            let path = autostart_desktop_file_path().unwrap();
+            assert!(path.to_string_lossy().contains("autostart"));
+            assert!(path.to_string_lossy().ends_with("air.desktop"));
+        }
     }
 }
 

@@ -10,6 +10,9 @@ use air_platform::privilege::ELEVATED_CORE_HELPER_ARG;
 use air_telemetry::log_retention::{format_current_log_timestamp, prepare_managed_log_for_append};
 use air_telemetry::redaction::redact_log_value;
 
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ElevatedProcessConfig {
     pub program: PathBuf,
@@ -23,7 +26,10 @@ pub struct ElevatedProcessConfig {
 pub struct ElevatedChild {
     #[cfg(windows)]
     handle: isize,
+    #[cfg(target_os = "linux")]
+    child: std::cell::UnsafeCell<std::process::Child>,
     pid: u32,
+    pgid: u32,
 }
 
 impl ElevatedChild {
@@ -106,10 +112,58 @@ fn spawn_elevated_process(config: &ElevatedProcessConfig) -> AppResult<ElevatedC
     Ok(ElevatedChild {
         handle: execute_info.hProcess as isize,
         pid,
+        pgid: 0,
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn spawn_elevated_process(config: &ElevatedProcessConfig) -> AppResult<ElevatedChild> {
+    use std::process::{Command, Stdio};
+
+    let current_exe = std::env::current_exe().map_err(|error| {
+        PlatformError::OperationFailed(format!("读取当前程序路径失败: {error}"))
+    })?;
+    let helper_args = elevated_core_helper_args(config);
+
+    // 使用 pkexec 提权启动当前程序的 helper 模式；helper 再启动 mihomo 并转发日志。
+    // DISPLAY/WAYLAND_DISPLAY/XAUTHORITY 等环境变量由 pkexec 默认策略保留。
+    // 额外把 pkexec 放进新进程组，使 pkexec/helper/mihomo 共享同一 PGID，
+    // 便于 GUI 退出时对整个组发信号，避免 pkexec 被杀后 helper 和 mihomo 被 init 收养而残留。
+    let mut command = Command::new("pkexec");
+    command.arg(&current_exe);
+    command.args(&helper_args);
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    command.current_dir(&config.current_dir);
+    unsafe {
+        command.pre_exec(|| {
+            let _ = libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+
+    let child = command.spawn().map_err(|error| {
+        PlatformError::OperationFailed(format!(
+            "pkexec 启动提权 helper 失败，请确认已安装 polkit: {error}"
+        ))
+    })?;
+
+    let pid = child.id();
+    tracing::info!(
+        pid,
+        pgid = pid,
+        "linux elevated process spawned via pkexec in new process group"
+    );
+
+    Ok(ElevatedChild {
+        child: std::cell::UnsafeCell::new(child),
+        pid,
+        pgid: pid,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn spawn_elevated_process(_config: &ElevatedProcessConfig) -> AppResult<ElevatedChild> {
     Err(PlatformError::Unsupported("当前平台不支持单独提权启动核心进程".into()).into())
 }
@@ -385,7 +439,22 @@ fn elevated_try_wait(child: &ElevatedChild) -> AppResult<Option<Option<i32>>> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn elevated_try_wait(child: &ElevatedChild) -> AppResult<Option<Option<i32>>> {
+    use std::os::unix::process::ExitStatusExt;
+
+    // UnsafeCell 安全：ElevatedChild 不是 Sync，只在单线程使用，try_wait 与其他操作不会重叠。
+    let child_mut = unsafe { &mut *child.child.get() };
+    let status = child_mut.try_wait().map_err(|error| {
+        PlatformError::OperationFailed(format!("读取提权核心进程退出状态失败: {error}"))
+    })?;
+    match status {
+        Some(exit_status) => Ok(Some(exit_status.code().or_else(|| exit_status.signal()))),
+        None => Ok(None),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn elevated_try_wait(_child: &ElevatedChild) -> AppResult<Option<Option<i32>>> {
     Err(PlatformError::Unsupported("当前平台不支持提权进程状态读取".into()).into())
 }
@@ -415,7 +484,44 @@ fn elevated_wait_timeout(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn elevated_wait_timeout(
+    child: &ElevatedChild,
+    timeout: Duration,
+) -> AppResult<Option<Option<i32>>> {
+    use std::os::unix::process::ExitStatusExt;
+
+    // 通过 waitpid 轮询进程组：整组被信号结束后，任意子进程退出都会触发返回，
+    // 避免只等 pkexec PID 时 helper/mihomo 被 init 收养而误判为“仍在运行”。
+    let pgid = child.pgid as i32;
+    if pgid <= 0 {
+        return elevated_try_wait(child);
+    }
+    let start = std::time::Instant::now();
+    loop {
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(-pgid, &mut status, libc::WNOHANG) };
+        if rc > 0 {
+            let exit_status = std::process::ExitStatus::from_raw(status);
+            return Ok(Some(exit_status.code().or_else(|| exit_status.signal())));
+        }
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) || err.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(Some(None));
+            }
+            return Err(
+                PlatformError::OperationFailed(format!("等待提权进程组失败: {err}")).into(),
+            );
+        }
+        if start.elapsed() >= timeout {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn elevated_wait_timeout(
     _child: &ElevatedChild,
     _timeout: Duration,
@@ -438,7 +544,44 @@ fn elevated_kill(child: &ElevatedChild) -> AppResult<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn elevated_kill(child: &ElevatedChild) -> AppResult<()> {
+    // pkexec 退出时不会主动结束其提权子孙；仅向 pkexec PID 发信号会让 helper 和 mihomo
+    // 被 init 收养后继续运行。这里对整个进程组发信号，覆盖 pkexec/helper/mihomo 全部节点。
+    let pgid = child.pgid as i32;
+    if pgid <= 0 {
+        return Err(PlatformError::OperationFailed(
+            "linux elevated process group id 无效，无法整组结束".into(),
+        )
+        .into());
+    }
+    tracing::info!(pgid, "sending SIGTERM to elevated process group");
+    let term_rc = unsafe { libc::kill(-pgid, libc::SIGTERM) };
+    if term_rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            tracing::warn!(
+                pgid,
+                error = %err,
+                "SIGTERM to elevated process group failed; will try SIGKILL"
+            );
+        }
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    tracing::info!(pgid, "sending SIGKILL to elevated process group");
+    let kill_rc = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    if kill_rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            return Err(
+                PlatformError::OperationFailed(format!("结束提权核心进程组失败: {err}")).into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn elevated_kill(_child: &ElevatedChild) -> AppResult<()> {
     Err(PlatformError::Unsupported("当前平台不支持结束提权进程".into()).into())
 }

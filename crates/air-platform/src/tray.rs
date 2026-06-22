@@ -46,6 +46,8 @@ impl TrayHandle {
                 let _ = handle.thread_id;
                 true
             }
+            #[cfg(target_os = "linux")]
+            TrayHandleInner::Linux(_) => true,
         }
     }
 }
@@ -54,6 +56,9 @@ enum TrayHandleInner {
     Disabled,
     #[cfg(windows)]
     Windows(WindowsTrayHandle),
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code)]
+    Linux(LinuxTrayHandle),
 }
 
 pub fn start_tray(options: TrayOptions) -> AppResult<(TrayHandle, Receiver<TrayEvent>)> {
@@ -62,12 +67,16 @@ pub fn start_tray(options: TrayOptions) -> AppResult<(TrayHandle, Receiver<TrayE
     Ok((handle, receiver))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn start_tray_impl(options: TrayOptions, events: mpsc::Sender<TrayEvent>) -> AppResult<TrayHandle> {
+    linux::start_linux_tray(options, events)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn start_tray_impl(
     _options: TrayOptions,
     _events: mpsc::Sender<TrayEvent>,
 ) -> AppResult<TrayHandle> {
-    // 非 Windows 平台先降级为无托盘句柄，调用方仍可统一保留事件轮询逻辑。
     Ok(TrayHandle::disabled())
 }
 
@@ -94,6 +103,21 @@ impl Drop for WindowsTrayHandle {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxTrayHandle {
+    // ksni Handle 在 Drop 时自动注销 StatusNotifierItem D-Bus 注册。
+    // 使用 Box<dyn Any> 避免在顶层暴露 ksni 泛型 Handle 类型。
+    _handle: Box<dyn std::any::Any + Send>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxTrayHandle {
+    fn drop(&mut self) {
+        // ksni Handle 在 Drop 时自动注销 StatusNotifierItem；此处仅记录日志。
+        tracing::info!("linux tray handle dropped; StatusNotifierItem will be unregistered");
     }
 }
 
@@ -584,12 +608,210 @@ mod windows {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::sync::mpsc;
+
+    use ksni::menu::{MenuItem, StandardItem};
+
+    use super::{LinuxTrayHandle, TrayEvent, TrayHandle, TrayHandleInner, TrayOptions};
+    use air_error::AppResult;
+
+    const TRAY_ICON_SIZE: u32 = 32;
+
+    /// ksni Tray 实现：通过 StatusNotifierItem D-Bus 协议注册系统托盘。
+    ///
+    /// 与 libappindicator 不同，ksni 是纯 Rust 实现，不依赖 GTK，
+    /// 原生支持 KDE Plasma、GNOME 等现代桌面的 StatusNotifierItem 协议。
+    struct AirTray {
+        tooltip: String,
+        icon_argb: Vec<u8>,
+        icon_width: i32,
+        icon_height: i32,
+        events: mpsc::Sender<TrayEvent>,
+    }
+
+    impl ksni::Tray for AirTray {
+        fn id(&self) -> String {
+            "air-mihomo-manager".into()
+        }
+
+        fn title(&self) -> String {
+            self.tooltip.clone()
+        }
+
+        fn icon_name(&self) -> String {
+            // 当 pixmap 可用时 icon_name 被忽略；仅在 pixmap 为空时作为回退。
+            if self.icon_argb.is_empty() {
+                "network-transmit-receive".into()
+            } else {
+                String::new()
+            }
+        }
+
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            if self.icon_argb.is_empty() {
+                return Vec::new();
+            }
+            vec![ksni::Icon {
+                width: self.icon_width,
+                height: self.icon_height,
+                data: self.icon_argb.clone(),
+            }]
+        }
+
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            vec![
+                StandardItem {
+                    label: "显示窗口".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.events.send(TrayEvent::ShowWindow);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "隐藏窗口".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.events.send(TrayEvent::HideWindow);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "启动内核".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.events.send(TrayEvent::StartCore);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "停止内核".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.events.send(TrayEvent::StopCore);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "退出".into(),
+                    icon_name: "application-exit".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.events.send(TrayEvent::Quit);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+
+        fn activate(&mut self, _x: i32, _y: i32) {
+            // 左键点击托盘图标：切换窗口显示/隐藏
+            let _ = self.events.send(TrayEvent::ToggleWindow);
+        }
+    }
+
+    pub(super) fn start_linux_tray(
+        options: TrayOptions,
+        events: mpsc::Sender<TrayEvent>,
+    ) -> AppResult<TrayHandle> {
+        let (icon_argb, width, height) = prepare_icon_argb(options.icon_png);
+
+        let tray = AirTray {
+            tooltip: options.tooltip,
+            icon_argb,
+            icon_width: width,
+            icon_height: height,
+            events,
+        };
+
+        // ksni 0.2 TrayService::spawn() 在独立线程启动 StatusNotifierItem D-Bus 服务。
+        // Handle 在 Drop 时自动注销 D-Bus 服务，无需手动清理。
+        let service = ksni::TrayService::new(tray);
+        let handle = service.handle();
+        service.spawn();
+
+        tracing::info!("linux tray initialized via StatusNotifierItem (ksni)");
+
+        Ok(TrayHandle {
+            inner: TrayHandleInner::Linux(LinuxTrayHandle {
+                _handle: Box::new(handle),
+            }),
+        })
+    }
+
+    /// 将 PNG 数据转换为 ksni 所需的 ARGB32 格式。
+    ///
+    /// ksni 的 Icon.data 是 ARGB32 二进制（每像素 4 字节，A 在高位），
+    /// 而 image crate 输出 RGBA。这里做通道重排。
+    fn prepare_icon_argb(icon_png: Option<&'static [u8]>) -> (Vec<u8>, i32, i32) {
+        let Some(png) = icon_png else {
+            return fallback_argb();
+        };
+
+        let Ok(image) = image::load_from_memory(png) else {
+            tracing::warn!("failed to decode tray icon PNG; using fallback");
+            return fallback_argb();
+        };
+
+        let rgba = image
+            .resize_exact(
+                TRAY_ICON_SIZE,
+                TRAY_ICON_SIZE,
+                image::imageops::FilterType::Lanczos3,
+            )
+            .to_rgba8();
+
+        let mut argb = Vec::with_capacity((TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
+        for pixel in rgba.pixels() {
+            let [r, g, b, a] = pixel.0;
+            // ARGB32: A 在最高字节，R/G/B 依次
+            argb.extend_from_slice(&[a, r, g, b]);
+        }
+
+        (argb, TRAY_ICON_SIZE as i32, TRAY_ICON_SIZE as i32)
+    }
+
+    fn fallback_argb() -> (Vec<u8>, i32, i32) {
+        // 32x32 半透明灰色像素作为兜底图标
+        let mut argb = Vec::with_capacity((TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
+        for _ in 0..(TRAY_ICON_SIZE * TRAY_ICON_SIZE) {
+            argb.extend_from_slice(&[0x80, 0x80, 0x80, 0x80]);
+        }
+        (argb, TRAY_ICON_SIZE as i32, TRAY_ICON_SIZE as i32)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn fallback_argb_has_correct_size() {
+            let (data, w, h) = fallback_argb();
+            assert_eq!(w, TRAY_ICON_SIZE as i32);
+            assert_eq!(h, TRAY_ICON_SIZE as i32);
+            assert_eq!(data.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
+        }
+
+        #[test]
+        fn prepare_icon_argb_returns_fallback_for_none() {
+            let (data, w, h) = prepare_icon_argb(None);
+            assert_eq!(w, TRAY_ICON_SIZE as i32);
+            assert_eq!(h, TRAY_ICON_SIZE as i32);
+            assert!(!data.is_empty());
+        }
+    }
+}
+
+#[cfg(all(test, not(any(windows, target_os = "linux"))))]
 mod tests {
     use super::*;
 
     #[test]
-    fn non_windows_tray_degrades_to_disabled_handle() {
+    fn unsupported_platform_tray_degrades_to_disabled_handle() {
         let (handle, _events) = start_tray(TrayOptions::default()).unwrap();
 
         assert!(!handle.is_supported());
